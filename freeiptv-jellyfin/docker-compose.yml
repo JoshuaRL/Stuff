@@ -1,0 +1,26 @@
+services:
+  worker-auto:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    volumes:
+      - ./state:/home/joshua/stack/freeiptv/state
+      - ./worker:/home/joshua/stack/freeiptv/worker
+    environment:
+      - FREEIPTV_DIR=/home/joshua/stack/freeiptv
+    command: ["timeout", "300", "xvfb-run", "-a", "python3", "/home/joshua/stack/freeiptv/worker/refresh.py", "--mode", "auto"]
+    network_mode: host
+    profiles: ["auto"]
+  worker-human:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    volumes:
+      - ./state:/home/joshua/stack/freeiptv/state
+      - ./worker:/home/joshua/stack/freeiptv/worker
+    environment:
+      - FREEIPTV_DIR=/home/joshua/stack/freeiptv
+    command: ["bash", "/home/joshua/stack/freeiptv/worker/start-assisted.sh"]
+    ports:
+      - "6080:6080"
+    profiles: ["human"]

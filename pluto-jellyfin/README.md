@@ -1,0 +1,31 @@
+# Pluto TV → Jellyfin helper
+
+Small local proxy that makes Pluto TV stable in Jellyfin by serving a playlist with local, non-expiring channel URLs and redirecting each channel to a fresh Pluto session token on play.
+
+## Why
+
+- Pluto stream URLs include a session/JWT that expires (~24h).
+- Jellyfin reads M3U tuner URLs and keeps them; expired tokens break playback.
+- This helper serves stable local `/ch/<id>.m3u8` URLs and does a 302 to Pluto with a current token at play time.
+
+## Endpoints
+
+- `GET /playlist.m3u` - M3U for Jellyfin M3U Tuner
+- `GET /ch/<id>.m3u8` - redirects to Pluto stitcher with fresh session token
+
+## Jellyfin setup
+
+1. Run `pluto_proxy.py` (systemd, Docker, or screen).
+2. Jellyfin → Dashboard → Live TV → Tuners → add **M3U Tuner**: `http://<host>:8181/playlist.m3u`
+3. Add **XMLTV** guide data: `https://i.mjh.nz/PlutoTV/us.xml`
+
+## Attribution / sources
+
+- **Pluto TV** - channel/service source: https://pluto.tv/
+- **Matt Huisman / i.mjh.nz** - Pluto TV XMLTV/EPG feed used for guide data and channel IDs: https://i.mjh.nz/PlutoTV/
+- Channel/session bootstrap comes from Pluto's public boot/stitcher endpoints as used by the helper.
+
+## Notes
+
+- Default region is `us`; change `REGION` and `GUIDE_URL` for other regions supported by i.mjh.nz.
+- This is a personal/self-hosted helper; review Pluto/i.mjh.nz terms before redistribution or commercial use.
