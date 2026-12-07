@@ -11,13 +11,14 @@ Small local proxy that makes Pluto TV stable in Jellyfin by serving a playlist w
 ## Endpoints
 
 - `GET /playlist.m3u` - M3U for Jellyfin M3U Tuner
-- `GET /ch/<id>.m3u8` - redirects to Pluto stitcher with fresh session token
+- `GET /xmltv.xml` - XMLTV guide (proxied from i.mjh.nz)
+- `GET /ch/<id>.m3u8` - proxied HLS (fresh Pluto token; rewrites playlists/segments; returns a media playlist variant for DVR/ffmpeg compatibility)
 
 ## Jellyfin setup
 
 1. Run `pluto_proxy.py` (systemd, Docker, or screen).
 2. Jellyfin → Dashboard → Live TV → Tuners → add **M3U Tuner**: `http://<host>:8181/playlist.m3u`
-3. Add **XMLTV** guide data: `https://i.mjh.nz/PlutoTV/us.xml`
+3. Add **XMLTV** guide data: `http://<host>:8181/xmltv.xml` (or `https://i.mjh.nz/PlutoTV/us.xml`)
 
 ## Attribution / sources
 
@@ -28,4 +29,5 @@ Small local proxy that makes Pluto TV stable in Jellyfin by serving a playlist w
 ## Notes
 
 - Default region is `us`; change `REGION` and `GUIDE_URL` for other regions supported by i.mjh.nz.
+- Session/token is refreshed periodically (30 min) to avoid stale-token 401s during playback/recording.
 - This is a personal/self-hosted helper; review Pluto/i.mjh.nz terms before redistribution or commercial use.

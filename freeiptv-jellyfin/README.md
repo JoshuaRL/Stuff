@@ -21,6 +21,14 @@ A small self-hosted helper that keeps a stable M3U/XMLTV endpoint for Jellyfin w
 - `docker-compose.yml` - worker-auto and worker-human profiles
 - `Dockerfile.worker` - Playwright/Patchright + Xvfb/noVNC image
 
+## Safety/cleanup behavior (proxy)
+
+- Rejects oversized/bad upstream playlists/XMLTV (size/channel caps) to protect Jellyfin.
+- Filters placeholder channels (`NOT BEGUN`/`NO EVENT`/`OFFLINE`/`PLACEHOLDER`).
+- Strips dead `tvg-logo`/`logo` URLs.
+- De-duplicates channels and fills empty `tvg-id`s with stable name-based IDs (prevents Jellyfin dup/empty-ID issues).
+- Attempts XMLTV channel-id remap by display-name match when upstream IDs/names differ (safe no-op when names don’t match).
+
 ## Jellyfin setup
 
 1. Run `freeiptv_proxy.py` (systemd recommended).
