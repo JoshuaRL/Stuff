@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 import json, os, re, threading, time, urllib.request, urllib.parse, subprocess, signal
+import io
+import html
+import unicodedata
+import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -235,7 +239,27 @@ def validate_xmltv(body):
         return False, "missing xmltv root"
     if len(body) > MAX_XMLTV_BYTES:
         return False, f"too large: {len(body)} bytes"
-    return True, "ok"
+    # A login/error response or <tv/> must not replace a usable guide. Parse
+    # incrementally to avoid retaining the entire programme tree in memory.
+    channels = programmes = 0
+    try:
+        events = ET.iterparse(io.BytesIO(body), events=("start", "end"))
+        event, root = next(events)
+        if event != "start" or root.tag != "tv":
+            return False, "not an XMLTV tv root"
+        for event, element in events:
+            if event != "end":
+                continue
+            if element.tag == "channel":
+                channels += 1
+            elif element.tag == "programme":
+                programmes += 1
+            element.clear()
+    except (ET.ParseError, StopIteration):
+        return False, "malformed XMLTV"
+    if not channels or not programmes:
+        return False, "XMLTV has no channels or programmes"
+    return True, f"ok channels={channels} programmes={programmes}"
 
 
 def get_playlist():
@@ -297,8 +321,23 @@ def get_playlist():
         return None, "error"
 
 
-def _build_playlist_name_map():
-    # map normalized channel name -> stable freeiptv id (matches fill_empty_tvg_ids)
+def _guide_name_key(name):
+    """Conservative country/name key; never merge regions or time-shift feeds."""
+    text = unicodedata.normalize('NFKC', html.unescape(name.decode('utf-8', errors='replace'))).casefold().strip()
+    prefix = ''
+    match = re.match(r'^([a-z][a-z ]{1,15})\s*[:|]\s*(.+)$', text)
+    if match:
+        prefix, text = match.groups()
+        prefix = {'usa': 'us', 'gb': 'uk'}.get(prefix.strip(), prefix.strip())
+    # Stream quality is not part of a programme's identity. Keep +1, regional
+    # names, episode/event numbers and other potentially meaningful suffixes.
+    quality = r'\s*(?:\[(?:\d{3,4}p|[248]k)\]|\b(?:fhd|uhd|hd|sd|lq|hevc|[248]k))\s*$'
+    while re.search(quality, text):
+        text = re.sub(quality, '', text).strip()
+    return prefix, ' '.join(text.split())
+
+
+def _playlist_for_mapping():
     body = _cache.get("body")
     if not body and PLAYLIST_CACHE.exists():
         try:
@@ -311,8 +350,17 @@ def _build_playlist_name_map():
         except Exception:
             body = None
     if not body:
-        return {}
+        return b''
+    return body
+
+
+def _build_playlist_name_map():
+    # Use the ID actually served in the playlist. Generating a different ID for
+    # entries with an upstream tvg-id disconnects every programme from its tuner.
+    body = _playlist_for_mapping()
     name_map = {}
+    ambiguous = set()
+    exact_names = {}
     for line in body.splitlines():
         if not line.upper().startswith(b'#EXTINF'):
             continue
@@ -324,41 +372,102 @@ def _build_playlist_name_map():
             name = nm.group(1).strip() if nm else b''
         if not name:
             continue
-        key = name.lower()
-        if key not in name_map:
-            name_map[key] = _stable_channel_id(name)
+        key = _guide_name_key(name)
+        id_m = re.search(br'''\btvg-id=(?:"([^"]+)"|'([^']+)')''', line)
+        channel_id = (id_m.group(1) or id_m.group(2)).strip() if id_m else None
+        if not channel_id:
+            continue
+        exact = name.strip().lower()
+        if exact in exact_names and exact_names[exact] != channel_id:
+            ambiguous.add(key)
+        else:
+            exact_names[exact] = channel_id
+        name_map.setdefault(key, set()).add(channel_id)
+    for key in ambiguous:
+        name_map.pop(key, None)
     return name_map
 
 def remap_xmltv_ids(body):
-    # remap XMLTV channel ids to our stable playlist ids by display-name match
+    # Match explicit country/name keys, then copy programmes to the actual IDs
+    # of each quality variant. Never choose between different guide identities.
     try:
         name_map = _build_playlist_name_map()
     except Exception:
         return body
     if not name_map:
         return body
-    id_map = {}
-    # collect channel blocks
-    for m in re.finditer(br'<channel\b([^>]*)\bid="([^"]+)"([^>]*)>(.*?)</channel>', body, re.DOTALL | re.IGNORECASE):
-        cid = m.group(2)
-        block = m.group(0)
-        dm = re.search(br'<display-name[^>]*>([^<]+)</display-name>', block, re.IGNORECASE)
-        if not dm:
+    guide_names = {}
+    guide_ids = set()
+    root_attributes = {}
+    # Retain only the small channel-name index, not the programme tree. Scan
+    # the full input so a late/duplicate declaration cannot hide an ambiguity.
+    root = None
+    for event, element in ET.iterparse(io.BytesIO(body), events=('start', 'end')):
+        if root is None:
+            root = element
+            if root.tag != 'tv':
+                return body
+            root_attributes = dict(root.attrib)
+        if event == 'end' and element.tag == 'programme':
+            root.remove(element)
+            element.clear()
             continue
-        name = dm.group(1).strip().lower()
-        if name in name_map:
-            id_map[cid] = name_map[name]
-    if not id_map:
+        if event != 'end' or element.tag != 'channel':
+            continue
+        cid = element.get('id')
+        if cid:
+            guide_ids.add(cid)
+            for name in element.findall('display-name'):
+                if name.text:
+                    key = _guide_name_key(name.text.encode('utf-8'))
+                    guide_names.setdefault(key, set()).add(cid)
+        root.remove(element)
+        element.clear()
+    # An already aligned ID is stronger evidence than a display-name alias.
+    playlist_ids = {a or b for a, b in re.findall(br'''\btvg-id=(?:"([^"]+)"|'([^']+)')''', _playlist_for_mapping())}
+    identity_ids = {cid.encode('utf-8') for cid in guide_ids} & playlist_ids
+    targets = {}
+    for name, channel_ids in guide_names.items():
+        # A name shared by different upstream channel IDs is not enough to
+        # select the right region/feed. Leave it unmapped instead of guessing.
+        if name in name_map and len(channel_ids) == 1:
+            cid = next(iter(channel_ids))
+            matches = name_map[name] - identity_ids
+            if matches:
+                targets.setdefault(cid, set()).update(matches)
+    # Already aligned IDs need no name-based inference.
+    for cid in guide_ids:
+        if cid.encode('utf-8') in identity_ids:
+            targets.setdefault(cid, set()).add(cid.encode('utf-8'))
+    if not targets:
         return body
-    # replace channel ids and programme refs
-    def repl_channel(m):
-        cid = m.group(2)
-        if cid in id_map:
-            return m.group(1) + id_map[cid] + m.group(3)
-        return m.group(0)
-    body = re.sub(br'(<channel\b[^>]*\bid=")([^"]+)(")', repl_channel, body)
-    body = re.sub(br'(<programme\b[^>]*\bchannel=")([^"]+)(")', repl_channel, body)
-    return body
+    output = io.BytesIO()
+    output.write(b'<?xml version="1.0" encoding="UTF-8"?>\n')
+    opening = ET.tostring(ET.Element('tv', root_attributes), encoding='utf-8', short_empty_elements=False)
+    output.write(opening[:-len(b'</tv>')])
+    emitted_channels = set()
+    root = None
+    for event, element in ET.iterparse(io.BytesIO(body), events=('start', 'end')):
+        if root is None:
+            root = element
+        if event != 'end' or element.tag not in ('channel', 'programme'):
+            continue
+        attribute = 'id' if element.tag == 'channel' else 'channel'
+        original = element.get(attribute)
+        for target in sorted(targets.get(original, ())):
+            if element.tag == 'channel' and target in emitted_channels:
+                continue
+            element.set(attribute, target.decode('utf-8', errors='replace'))
+            encoded = ET.tostring(element, encoding='utf-8')
+            if output.tell() + len(encoded) + len(b'</tv>') > MAX_XMLTV_BYTES:
+                raise ValueError('matched XMLTV exceeds size limit')
+            output.write(encoded)
+            if element.tag == 'channel':
+                emitted_channels.add(target)
+        root.remove(element)
+        element.clear()
+    output.write(b'</tv>')
+    return output.getvalue()
 
 def get_xmltv():
     with _lock:
@@ -367,11 +476,13 @@ def get_xmltv():
             return _xmltv_cache["body"], "cache"
         st = load_state()
         urls = []
-        if st.get("xmltv_url"):
-            urls.append(st["xmltv_url"])
+        # The worker may rotate M3U credentials while an old xmltv_url remains
+        # in state. Try the current account first, not yesterday's login.
         derived = derive_xmltv_url(st)
-        if derived and derived not in urls:
+        if derived:
             urls.append(derived)
+        if st.get("xmltv_url") and st["xmltv_url"] not in urls:
+            urls.append(st["xmltv_url"])
         if not urls:
             if XMLTV_CACHE.exists():
                 b = XMLTV_CACHE.read_bytes()

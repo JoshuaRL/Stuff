@@ -20,6 +20,21 @@ Small local proxy that makes Pluto TV stable in Jellyfin by serving a playlist w
 2. Jellyfin → Dashboard → Live TV → Tuners → add **M3U Tuner**: `http://<host>:8181/playlist.m3u`
 3. Add **XMLTV** guide data: `http://<host>:8181/xmltv.xml` (or `https://i.mjh.nz/PlutoTV/us.xml`)
 
+### Guide refresh is separate from stream-token renewal
+
+In Jellyfin **Dashboard → Scheduled Tasks → Refresh Guide** (or **Refresh Guide
+Data**), use an interval of **4 hours**, rather than relying on a daily import.
+Pluto's XMLTV feed can provide less than 24 hours of future listings; a daily
+import can run out before the next refresh. Inspect the actual programme horizon
+and the native task's last result; no interval guarantees upstream availability.
+
+The helper's 30-minute stream-token renewal does not import XMLTV into Jellyfin.
+Do not create a new login or restart Jellyfin to refresh the guide. Verify the
+source contains current/future programmes, run the native guide task once after
+a repair, and check Jellyfin's guide. When sharing guide providers with another
+tuner, inspect each source separately: one failed source can coexist with a
+completed task and working Pluto listings.
+
 ## Attribution / sources
 
 - **Pluto TV** - channel/service source: https://pluto.tv/
